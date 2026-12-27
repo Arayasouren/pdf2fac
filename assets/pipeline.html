@@ -6,84 +6,105 @@
 <title>Pdf2Fac 2.0 · 从 PDF 到因子组合</title>
 <style>
   * { box-sizing: border-box; }
-  :root { color-scheme: light; --blue: #104ecc; --ink: #102649; }
-  body {
-    background: white; margin: 0; color: var(--ink);
-    font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  }
+  :root { color-scheme: light; --blue: #1555d5; --ink: #122b51; }
+  body { background: white; color: var(--ink); margin: 0;
+    font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
   main {
-    width: 1240px; height: 672px; display: grid; grid-template-columns: 477px 1fr;
-    align-items: center; padding: 0 48px; gap: 34px;
-    background: radial-gradient(ellipse at 0% 0%, #edf5ff, transparent 40%),
-                linear-gradient(105deg, white 42%, #f7faff 100%);
-    border: 2px solid #dce6f2; border-radius: 28px; overflow: hidden;
+    width: 1240px; height: 808px; position: relative; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 50%, white 29%, #f3f8ff 83%, #eaf3ff);
+    border-radius: 28px; box-shadow: inset 0 0 0 2px #d9e6f8;
   }
-  header { position: relative; padding-left: 11px; }
-  .brand { display: flex; align-items: center; gap: 15px;
-    font: 700 35px/1.1 "Segoe UI", sans-serif; letter-spacing: -1.2px; color: var(--blue); }
-  .version { background: #e0edff; border-radius: 8px; padding: 5px 10px;
-    font: 700 21px/1 "Segoe UI", sans-serif; letter-spacing: .2px; }
-  h1 { margin: 16px 0 6px; font-size: 49px; line-height: 1.25; letter-spacing: -.8px; font-weight: 800; }
-  header img { width: 462px; height: 462px; display: block; margin: 3px 0 0 -4px; mix-blend-mode: multiply; }
-  ol { margin: 0; padding: 0; list-style: none; }
-  li { display: grid; grid-template-columns: 57px 164px 1fr; align-items: center;
-    position: relative; gap: 21px; min-height: 99px; }
-  li:not(:last-child)::after {
-    position: absolute; content: ""; height: 2px; bottom: -1px;
-    background: #e1eafa; left: 78px; right: 0;
+  header { position: absolute; left: 50px; top: 44px; }
+  .brand { display: flex; align-items: center; gap: 12px; color: var(--blue);
+    font: 700 36px/1.1 "Segoe UI", sans-serif; letter-spacing: -1.3px; }
+  .version { border-radius: 8px; padding: 6px 10px; background: #dfecff;
+    font: 700 21px/1 "Segoe UI", sans-serif; letter-spacing: 0; }
+  .core { position: absolute; top: 187px; width: 100%; display: grid; justify-items: center; }
+  .core img { width: 376px; height: 376px; mix-blend-mode: multiply; }
+  h1 { margin: 9px 0 0; font-size: 35px; font-weight: 770; line-height: 1.3; letter-spacing: -.6px; }
+  .arcs { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .compact { display: none; }
+  .flow { fill: none; stroke: #5488e2; stroke-width: 4; stroke-linecap: round; marker-end: url(#tip); }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li {
+    position: absolute; transform: translate(-50%, -50%); width: 336px; height: 122px;
+    background: white; border-radius: 22px; border: 2px solid #d4e3fa;
+    box-shadow: 0 8px 23px #214f9910;
+    display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 11px;
   }
-  .step { position: relative; display: grid; place-items: center; width: 54px; height: 54px;
-    background: #e3eeff; color: var(--blue); border-radius: 50%;
-    font: 700 24px/1 "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
-  li:not(:last-child) .step::before {
-    content: ""; position: absolute; width: 2.5px; height: 25px;
-    left: 26px; top: 63px; background: #a4bfea;
-  }
-  li:not(:last-child) .step::after {
-    content: ""; position: absolute; left: 22px; top: 77px;
-    height: 8px; width: 8px; border: solid #86abe6; border-width: 0 2.5px 2.5px 0;
-    transform: rotate(45deg);
-  }
-  strong { font-size: 29px; font-weight: 730; line-height: 1.3; white-space: nowrap; }
-  .detail { font-size: 24px; line-height: 1.5; color: #3f5675; font-weight: 480; white-space: nowrap; }
-  .audit .step { background: #087c73; color: white; }
-  .audit strong { color: #006f67; }
-  li:last-child .step { background: var(--blue); color: white; }
+  li:nth-child(1) { left: 620px; top: 103px; }
+  li:nth-child(2) { left: 1012px; top: 269px; }
+  li:nth-child(3) { left: 1012px; top: 548px; }
+  li:nth-child(4) { left: 620px; top: 705px; }
+  li:nth-child(5) { left: 228px; top: 548px; }
+  li:nth-child(6) { left: 228px; top: 269px; }
+  strong { font-size: 30px; font-weight: 740; line-height: 1.25; display: flex; align-items: center; gap: 13px; }
+  .step { display: grid; place-items: center; width: 46px; height: 46px;
+    background: #e7f0ff; color: var(--blue); border-radius: 50%;
+    font: 700 22px/1 "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+  .detail { font-size: 23px; color: #3f5879; line-height: 1.36; font-weight: 480; white-space: nowrap; }
+  li:first-child .step, li:last-child .step { color: white; background: var(--blue); }
+  .audit { background: #f1fffc; border-color: #95d9ce; }
+  .audit .step { background: #087f74; color: white; }
+  .audit strong { color: #006e65; }
   @media (max-width: 700px) {
-    main { width: 660px; height: 996px; display: block; padding: 0 38px;
-      background: linear-gradient(155deg, #f0f6ff 0, white 35%, #f7faff); }
-    header { height: 229px; display: grid; align-content: center; padding: 0; }
-    header img { position: absolute; width: 200px; height: 200px; top: 15px; right: -11px; }
-    .brand { font-size: 37px; }
-    .version { font-size: 24px; }
-    h1 { font-size: 42px; margin-top: 18px; }
-    ol { border-top: 2px solid #d7e5f6; }
-    li { grid-template-columns: 68px 1fr; grid-template-rows: auto auto;
-      align-content: center; gap: 5px 25px; height: 123px; }
-    li:not(:last-child)::after { left: 93px; }
-    .step { grid-row: 1 / span 2; width: 64px; height: 64px; font-size: 30px; }
-    li:not(:last-child) .step::before { left: 31px; top: 75px; height: 35px; width: 3px; }
-    li:not(:last-child) .step::after { left: 26px; top: 97px; height: 10px; width: 10px; }
-    strong { font-size: 34px; }
-    .detail { font-size: 28px; line-height: 1.35; }
+    main { width: 660px; height: 968px; }
+    header { left: 50%; top: 571px; transform: translateX(-50%); }
+    .brand { font-size: 31px; gap: 10px; }
+    .version { font-size: 19px; }
+    h1, .wide { display: none; }
+    .compact { display: block; }
+    .core { top: 360px; }
+    .core img { width: 212px; height: 212px; }
+    li { width: 284px; height: 132px; gap: 12px; }
+    li:nth-child(1) { left: 330px; top: 98px; }
+    li:nth-child(2) { left: 488px; top: 267px; }
+    li:nth-child(3) { left: 488px; top: 701px; }
+    li:nth-child(4) { left: 330px; top: 870px; }
+    li:nth-child(5) { left: 172px; top: 701px; }
+    li:nth-child(6) { left: 172px; top: 267px; }
+    .detail { font-size: 23px; }
+    strong { font-size: 31px; gap: 10px; }
   }
 </style>
 </head>
 <body>
-<!-- Export at 1240 × 672 and 660 × 996 CSS pixels, 2× device scale. -->
+<!-- Export at 1240 × 808 or 660 × 968 CSS pixels, with a 2× device scale. -->
 <main>
-  <header>
-    <div class="brand">Pdf2Fac <span class="version">2.0</span></div>
+  <header><div class="brand">Pdf2Fac <span class="version">2.0</span></div></header>
+  <div class="core">
+    <img src="pipeline-art.webp" alt="" width="376" height="376">
     <h1>从 PDF 到因子组合</h1>
-    <img src="pipeline-art.webp" alt="" width="462" height="462">
-  </header>
+  </div>
+  <!-- Five directed arcs only. The gap between 06 and 01 stays open. -->
+  <svg class="arcs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <marker id="tip" viewBox="0 0 16 16" refX="14" refY="8" markerWidth="5" markerHeight="5" orient="auto">
+        <path d="M1 1 L15 8 L1 15 L4 8 Z" fill="#3874db"/>
+      </marker>
+    </defs>
+    <g class="flow wide">
+      <path d="M808 105 Q946 118 1006 187"/>
+      <path d="M1056 351 Q1088 408 1056 466"/>
+      <path d="M1006 630 Q946 695 808 705"/>
+      <path d="M432 705 Q294 695 234 630"/>
+      <path d="M184 466 Q152 408 184 351"/>
+    </g>
+    <g class="flow compact">
+      <path d="M490 101 Q548 122 557 185"/>
+      <path d="M532 351 Q589 484 532 617"/>
+      <path d="M557 783 Q548 846 490 867"/>
+      <path d="M170 867 Q112 846 103 783"/>
+      <path d="M128 617 Q71 484 128 351"/>
+    </g>
+  </svg>
   <ol>
-    <li><span class="step">01</span><strong>读取 PDF</strong><span class="detail">提取文字或用 OCR 识别扫描页</span></li>
-    <li><span class="step">02</span><strong>提炼因子</strong><span class="detail">写出公式，标注原文依据</span></li>
-    <li><span class="step">03</span><strong>编写代码</strong><span class="detail">自测因子，检查信号覆盖率</span></li>
-    <li class="audit"><span class="step">04</span><strong>截断重算</strong><span class="detail">用 6 个历史时点核对信号</span></li>
-    <li><span class="step">05</span><strong>回测与精选</strong><span class="detail">逐因子出图，生成精选报告</span></li>
-    <li><span class="step">06</span><strong>精修与组合</strong><span class="detail">验证参数，评估组合表现</span></li>
+    <li><strong><span class="step">01</span>读取 PDF</strong><span class="detail">文字提取或 OCR 识别</span></li>
+    <li><strong><span class="step">02</span>提炼因子</strong><span class="detail">整理公式，注明出处</span></li>
+    <li><strong><span class="step">03</span>编写代码</strong><span class="detail">检查信号与覆盖率</span></li>
+    <li class="audit"><strong><span class="step">04</span>截断重算</strong><span class="detail">用 6 个截断日核对信号</span></li>
+    <li><strong><span class="step">05</span>回测与精选</strong><span class="detail">逐因子出图，生成报告</span></li>
+    <li><strong><span class="step">06</span>精修与组合</strong><span class="detail">验证参数，评估组合</span></li>
   </ol>
 </main>
 </body>

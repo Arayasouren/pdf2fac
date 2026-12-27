@@ -1,10 +1,13 @@
 # Pdf2Fac：投资书籍 → 可检验 Alpha 因子的蒸馏 Skill
 
-![Pdf2Fac 因子蒸馏流水线](assets/pipeline.png)
+<picture>
+  <source media="(max-width: 700px)" srcset="./assets/pipeline-light-compact.png">
+  <img src="./assets/pipeline-light.png" alt="Pdf2Fac 2.0 因子蒸馏流程，读取 PDF、提炼因子、编写代码、截断重算、回测与精选、精修与组合。">
+</picture>
 
 [全流程概览](#全流程概览) · [使用技能](SKILL.md) · [Windows 和 macOS 安装](references/portable.md) · [截断复核](references/verification.md)
 
-Pdf2Fac 从投资书籍、信件和研报中提炼可回测的因子。上图展示从文本提取到精修的六个环节。新版在正式回测前增加了六日截断重算，精选后还可继续构建组合。
+Pdf2Fac 从投资书籍、信件和研报中提炼因子。正式回测前，系统默认选取 6 个历史交易日，其中 2 个在月中。每次只用截至当天可见的数据重算信号，与全期计算的结果核对。整批通过后，系统才会回测并逐个因子出图。
 
 ## 全流程概览
 

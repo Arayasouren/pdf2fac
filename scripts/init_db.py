@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """初始化 pdf2fac 因子数据库表结构 (SQLite, 默认 db/factor.db)
 
-轻量级单文件存储, 免安装免服务。表结构与旧 MySQL 版一致。
+单文件存储，无需外部数据库服务。
 DB 路径可用环境变量 PDF2FAC_DB 覆盖。
 """
 
@@ -28,7 +28,7 @@ def connect(db_path=None):
 TABLES = {
     'factor_meta': """
     CREATE TABLE IF NOT EXISTS factor_meta (
-        factor_id       TEXT PRIMARY KEY,                -- 因子ID, 如 E01/S01/P01/B01
+        factor_id       TEXT PRIMARY KEY,                -- 因子ID, 如 DEMO-F01
         factor_name     TEXT NOT NULL,                   -- 因子名称
         factor_type     TEXT NOT NULL
                         CHECK (factor_type IN ('timing','cross_section','rotation','screening')),

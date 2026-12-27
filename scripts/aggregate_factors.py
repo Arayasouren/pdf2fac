@@ -7,7 +7,7 @@
 - upsert 进 factor_meta（幂等，可反复跑）
 - 输出总清单 results/factor_inventory.md
 
-用法: /usr/bin/python3 scripts/aggregate_factors.py
+用法: python scripts/aggregate_factors.py
 """
 
 import re
@@ -91,7 +91,15 @@ def normalize(entry):
     return ft, freq
 
 
-def main():
+def evidence_count(entry):
+    # The reviewer must still confirm that the citations are independent.
+    text = entry.get('original_text') or ''
+    if re.search('[；;]', text):
+        return len({x.strip() for x in re.split('[；;]', text) if x.strip()})
+    return len(set(re.findall(r'(?:第?\s*[Pp]?([０-９0-9]+)\s*页|(\d{4})\s*年)', text)))
+
+
+def main(only=None):
     inventory = []
     total_new = 0
 
@@ -102,6 +110,8 @@ def main():
             print(f'[warn] 未登记书码: {book}, 跳过（在 BOOK_CODES 中追加后重跑）')
             continue
 
+        if only is not None and not any(fid.startswith(code + '-') for fid in only):
+            continue
         entries = parse_alpha_file(alpha)
         if not entries:
             print(f'[info] {book}: 无因子条目（可能为零因子报告）')
@@ -110,6 +120,8 @@ def main():
         n = 0
         for e in entries:
             fid = f'{code}-{e["local_id"].upper()}'
+            if only is not None and fid not in only:
+                continue
             ftype, freq = normalize(e)
             if not e.get('definition') or not e.get('construction'):
                 print(f'  [warn] {fid} 缺定义或构建, 仍入库但请人工复核')
@@ -118,10 +130,7 @@ def main():
             if e.get('_source_type'):
                 st = e['_source_type'].strip()
                 if st.startswith('推断'):
-                    ev = e.get('original_text') or ''
-                    n_ev = max(ev.count('；'), ev.count(';'), 1) if ('；' in ev or ';' in ev) else \
-                        len(re.findall(r'(第?\s*[Pp０-９0-9]+\s*页|\d{4}\s*年)', ev))
-                    if n_ev < 2:
+                    if evidence_count(e) < 2:
                         print(f'  [reject] {fid} 推断型因子证据链不足(<2处), 不入库')
                         continue
                 notes_parts.append(f'来源类型: {st}')
@@ -149,6 +158,12 @@ def main():
             })
         total_new += n
         print(f'[ok] {book} ({code}): {n} 个因子入库')
+
+    if only is not None:
+        missing = set(only) - {row['factor_id'] for row in inventory}
+        if missing:
+            raise ValueError(f'未成功入库 {missing}')
+        return
 
     # 输出总清单
     out = PROJECT_ROOT / 'results' / 'factor_inventory.md'

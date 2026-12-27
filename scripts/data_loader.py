@@ -2,7 +2,7 @@
 """数据加载层: 调用 data_source.py 的接口函数, 提供按月 pickle 缓存。
 引擎与组合脚本只 import 本模块, 不直接碰数据源。
 
-缓存目录: data_cache/ (sm_YYYYMM.pkl / eq_ / ttm_ / st_all / indices / citic_*)
+日频数据按查询区间缓存在 data_cache/，股本、财务和个股行情按月分块。
 当月数据每次重取, 历史月份读缓存; 缓存可整体删除后重建。
 """
 import time
@@ -18,10 +18,17 @@ INDEX_CODES = {
     'HS300':  ('000300.SH', '沪深300'),
     'ZZ500':  ('000905.SH', '中证500'),
     'ZZ1000': ('000852.SH', '中证1000'),
-    'ZZ2000': ('932000.CSI', '中证2000'),   # 2013-12 起
+    'ZZ2000': ('932000.CSI', '中证2000'),
     'ZZ800':  ('000906.SH', '中证800'),
     'WAllA':  ('881001.WI', '万得全A'),
 }
+
+
+def _month_file(prefix, period, start, end):
+    # 部分月份不能和完整月份共享文件，否则更换截止日会混入未来行或丢数据。
+    lo = max(period.start_time, start).date()
+    hi = min(period.end_time, end).date()
+    return CACHE_DIR / f'{prefix}_{lo}_{hi}.pkl'
 
 
 def load_stock_market(start, end, refresh=False, verbose=True):
@@ -30,7 +37,7 @@ def load_stock_market(start, end, refresh=False, verbose=True):
     start, end = pd.Timestamp(start), pd.Timestamp(end)
     parts = []
     for p in pd.period_range(start, end, freq='M'):
-        cache = CACHE_DIR / f'sm_{p.strftime("%Y%m")}.pkl'
+        cache = _month_file('sm', p, start, end)
         if cache.exists() and not refresh and p.end_time <= pd.Timestamp.now():
             parts.append(pd.read_pickle(cache))
             continue
@@ -42,13 +49,13 @@ def load_stock_market(start, end, refresh=False, verbose=True):
             print(f'  stock_market {p} fetched', flush=True)
     out = pd.concat(parts, ignore_index=True)
     out['date'] = pd.to_datetime(out['date'])
-    return out
+    return out.loc[out['date'].between(start, end)].copy()
 
 
 def load_indices(start, end, refresh=False, verbose=True):
     """宽基指数日行情 dict {内部代码: DataFrame[open..close, ret, volume, amount]}"""
     import data_source as ds
-    cache = CACHE_DIR / 'indices.pkl'
+    cache = CACHE_DIR / f'indices_{pd.Timestamp(start):%Y%m%d}_{pd.Timestamp(end):%Y%m%d}.pkl'
     if cache.exists() and not refresh:
         idx = pd.read_pickle(cache)
         if all(k in idx for k in INDEX_CODES):
@@ -57,7 +64,7 @@ def load_indices(start, end, refresh=False, verbose=True):
     idx_raw = ds.fetch_indices(str(pd.Timestamp(start).date()), str(pd.Timestamp(end).date()))
     idx = {}
     for key, df in idx_raw.items():
-        df = df.sort_values('date').set_index('date').astype(float)
+        df = df.assign(date=pd.to_datetime(df['date'])).sort_values('date').set_index('date').astype(float)
         df['ret'] = df['close'].pct_change()
         idx[key] = df
     pd.to_pickle(idx, cache)
@@ -68,7 +75,7 @@ def load_indices(start, end, refresh=False, verbose=True):
 def load_citic_l1(start, end, refresh=False):
     """一级行业指数日行情 dict {行业名: DataFrame}"""
     import data_source as ds
-    cache = CACHE_DIR / 'industry_l1.pkl'
+    cache = CACHE_DIR / f'industry_l1_{pd.Timestamp(start):%Y%m%d}_{pd.Timestamp(end):%Y%m%d}.pkl'
     if cache.exists() and not refresh:
         idx = pd.read_pickle(cache)
     else:
@@ -78,7 +85,7 @@ def load_citic_l1(start, end, refresh=False):
     s, e = pd.Timestamp(start), pd.Timestamp(end)
     out = {}
     for k, df in idx.items():
-        df = df.sort_values('date').set_index('date')
+        df = df.assign(date=pd.to_datetime(df['date'])).sort_values('date').set_index('date')
         if 'ret' not in df.columns:
             df['ret'] = df['close'].pct_change()
         out[k] = df.loc[s:e]
@@ -88,7 +95,7 @@ def load_citic_l1(start, end, refresh=False):
 def load_citic_l2(start, end, refresh=False):
     """二级行业指数日行情 (可选, 用于更细颗粒度轮动)。"""
     import data_source as ds
-    cache = CACHE_DIR / 'industry_l2.pkl'
+    cache = CACHE_DIR / f'industry_l2_{pd.Timestamp(start):%Y%m%d}_{pd.Timestamp(end):%Y%m%d}.pkl'
     if cache.exists() and not refresh:
         return pd.read_pickle(cache)
     idx = ds.fetch_industry_index(str(pd.Timestamp(start).date()),
@@ -114,7 +121,7 @@ def load_stock_equity(start, end, refresh=False):
     start, end = pd.Timestamp(start), pd.Timestamp(end)
     parts = []
     for p in pd.period_range(start, end, freq='M'):
-        cache = CACHE_DIR / f'eq_{p.strftime("%Y%m")}.pkl'
+        cache = _month_file('eq', p, start, end)
         if cache.exists() and not refresh and p.end_time <= pd.Timestamp.now():
             parts.append(pd.read_pickle(cache))
             continue
@@ -124,7 +131,7 @@ def load_stock_equity(start, end, refresh=False):
         parts.append(df)
     out = pd.concat(parts, ignore_index=True)
     out['date'] = pd.to_datetime(out['date'])
-    return out
+    return out.loc[out['date'].between(start, end)].copy()
 
 
 TTM_FIELDS = ['roe_ttm', 'roic_ttm', 'grossmargin_ttm', 'net_profit_ttm',
@@ -138,7 +145,7 @@ def load_stock_ttm(start, end, fields=None, refresh=False):
     start, end = pd.Timestamp(start), pd.Timestamp(end)
     parts = []
     for p in pd.period_range(start, end, freq='M'):
-        cache = CACHE_DIR / f'ttm_{p.strftime("%Y%m")}.pkl'
+        cache = _month_file('ttm', p, start, end)
         if cache.exists() and not refresh and p.end_time <= pd.Timestamp.now():
             parts.append(pd.read_pickle(cache))
             continue
@@ -150,7 +157,7 @@ def load_stock_ttm(start, end, fields=None, refresh=False):
     out = pd.concat(parts, ignore_index=True)
     out['date'] = pd.to_datetime(out['date'])
     out['ann_date'] = pd.to_datetime(out['ann_date'])
-    return out
+    return out.loc[out['ann_date'].between(start, end)].copy()
 
 
 def ttm_pivot_pit(ttm, field, trade_dates):
@@ -167,7 +174,7 @@ def load_st_status(start, end, refresh=False):
     """ST 标记, 全量缓存 st_all.pkl (当日有效)。"""
     import data_source as ds
     import datetime
-    cache = CACHE_DIR / 'st_all.pkl'
+    cache = CACHE_DIR / f'st_all_{pd.Timestamp(start):%Y%m%d}_{pd.Timestamp(end):%Y%m%d}.pkl'
     today = datetime.date.today().isoformat()
     if cache.exists() and not refresh:
         blob = pd.read_pickle(cache)

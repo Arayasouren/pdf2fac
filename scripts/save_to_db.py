@@ -3,9 +3,9 @@
 
 用法:
     python3 save_to_db.py <results.json>     # 批量导入
-    PDF2FAC_DB=/path/to/other.db python3 save_to_db.py results.json
+    PDF2FAC_DB=db/example.db python3 save_to_db.py results.json
 
-JSON 格式 (backtest_yangj.py 的 all_results.json 即此格式):
+JSON 格式示例
 {
     "factors":       [{ factor_meta 字段... }],      # 可选, 但绩效有外键依赖, 需先入库
     "timing_perf":   [{ factor_timing_perf 字段... }],
@@ -35,7 +35,8 @@ def save_factor_meta(factor, db_path=None):
          original_text, backtest_start, backtest_end, status, notes)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(factor_id) DO UPDATE SET
-        factor_name=excluded.factor_name, definition=excluded.definition,
+        factor_name=excluded.factor_name, factor_type=excluded.factor_type, definition=excluded.definition,
+        original_text=excluded.original_text,
         construction=excluded.construction, frequency=excluded.frequency,
         data_requirement=excluded.data_requirement, data_available=excluded.data_available,
         backtest_start=excluded.backtest_start, backtest_end=excluded.backtest_end,
@@ -168,7 +169,7 @@ def save_screening_perf(perf, db_path=None):
 
 def batch_save_from_json(json_path, db_path=None):
     """从 JSON 文件批量导入因子和绩效 (先 meta 后 perf, 满足外键依赖)。"""
-    with open(json_path) as f:
+    with open(json_path, encoding='utf-8-sig') as f:
         data = json.load(f)
 
     for factor in data.get('factors', []):

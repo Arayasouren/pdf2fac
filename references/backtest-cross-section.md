@@ -20,30 +20,20 @@
 
 ```python
 import sys
+import pandas as pd
 sys.path.insert(0, 'scripts')
 from data_loader import load_stock_market
 
 # 全A日行情, 按月分块拉取 + pickle 缓存 (首次慢, 之后秒回)
 # 列: date/stock_id/open/high/low/close/volume/amt/pct_chg/
-#     adj_close/adj_factor/max_updown_close/trade_status
+#     adj_close/max_updown_close/trade_status
 sm = load_stock_market('2010-01-01', '2024-12-31')
 sm = sm[sm['trade_status'] == 1]          # 剔除停牌/指数行
 ret = sm.pivot_table(index='date', columns='stock_id', values='pct_chg')
 ```
 
-指数成分股标记（选股域子集）用 `market.stock_status`（有数据，含
-hs300/zz500/zz1000 成分哑变量和权重）：
-
-```python
-from data_loader import _mysql_query
-hs300 = _mysql_query("""
-    SELECT date, stock_id FROM stock_status
-    WHERE hs300 = 1 AND date BETWEEN '2024-01-01' AND '2024-12-31'
-""")
-```
-
-交易日历可用 `market.trading_calendar`（有数据），或从 stock_market
-提取 `DISTINCT date`。
+如需限定指数成分股，先由使用者接入按历史生效日期提供的成分名单，再按信号日匹配。
+交易日取日行情的有效日期，并核对实际市场日历。发布版未内置成分股数据库。
 
 ## IC分析框架
 
@@ -114,11 +104,10 @@ def calc_group_returns(factor_df, return_df, n_groups=5):
 - **月频因子**: 每月末计算, 用下月收益率
 
 频率在因子提炼时根据因子特性标记，回测时对齐。
-注意 `stock_market.pct_chg` 是**百分比**（1.5 = 1.5%），计算累计收益时除以 100
-（`backtest_yangj.py` 中有自动量纲探测，可复用）。
+个股日行情接口中的 `pct_chg` 是**百分比**（1.5 = 1.5%），计算累计收益时除以 100。
 
 ## 输出
 
 每个截面因子 × 每个选股域 = 一行绩效记录，存入 `factor_cs_perf` 表。
 字段名与表列对齐（factor_id/universe/frequency/ic_mean/.../monotonicity），
-便于 `save_to_db.py` 直接导入。完整示例见 `scripts/backtest_yangj.py`。
+便于 `save_to_db.py` 直接导入。正式回测见 [统一入口](../scripts/run_book.py)。

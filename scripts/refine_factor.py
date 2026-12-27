@@ -5,13 +5,13 @@
 流程：
   1. refine/plans/<FID>.json        精修计划（由 LLM 计划代理生成：参数化 builder + 候选参数）
   2. --run <FID> 打印计划等人工确认; --confirm 才真正执行（人工确认门）
-  3. 执行: 参数邻域（默认±30%内）逐一扰动(OAT) → 训练期(2010-2019)扫描
-     → 验证期(2020-2026)对照 → 孤立峰检测 → 精修报告
+  3. 执行: 参数邻域（默认±30%内）逐一扰动(OAT) → 训练期(2010-2023)扫描
+     → 验证期(2025-2026)对照 → 孤立峰检测 → 精修报告
 
 用法：
-  /usr/bin/python3 scripts/refine_factor.py --list
-  /usr/bin/python3 scripts/refine_factor.py --run BFT-I05            # 查看计划(不执行)
-  /usr/bin/python3 scripts/refine_factor.py --run BFT-I05 --confirm  # 确认执行
+  python scripts/refine_factor.py --list
+  python scripts/refine_factor.py --run DEMO-F02            # 查看计划(不执行)
+  python scripts/refine_factor.py --run DEMO-F02 --confirm  # 确认执行
 """
 
 import argparse
@@ -48,7 +48,18 @@ def load_refined_builder(fid):
 
 
 def eval_spec(spec, ctx, start, end):
-    fe.BT_START, fe.BT_END = start, end
+    # Builders and return arrays must both stop at this window's end.
+    from lookahead_check import slice_ctx
+    previous = fe.BT_START, fe.BT_END
+    try:
+        fe.BT_START, fe.BT_END = start, end
+        bounded = slice_ctx(ctx, end)
+        return _evaluate(spec, bounded)
+    finally:
+        fe.BT_START, fe.BT_END = previous
+
+
+def _evaluate(spec, ctx):
     t = spec['type']
     if t == 'timing':
         bench = fe.BENCH_REMAP.get(spec.get('bench', 'ZZ1000'), spec.get('bench', 'ZZ1000'))
@@ -58,9 +69,9 @@ def eval_spec(spec, ctx, start, end):
                                bench_px=ctx['bench_px'].get(bench),
                                exec_mode=fe.TIMING_EXEC, fee_one_side=fe.TIMING_FEE_ONE_SIDE)
     elif t == 'cross_section':
-        perf, _, _ = fe.bt_cross_section(spec['factor'], ctx['ret'], ctx['piv']['open'],
+        perf, _, _ = fe.bt_cross_section(spec['factor'], ctx['ret'], fe.adj_open(ctx),
                                          ctx['piv']['is_yizi'], freq=spec.get('freq', 'monthly'),
-                                         min_stocks=spec.get('min_stocks', 30))
+                                         min_stocks=spec.get('min_stocks', 30), st_piv=fe.exclusions(ctx))
     elif t == 'rotation':
         perf, _ = fe.bt_rotation(spec['factor'], ctx['citic_ret'], spec.get('top_n', 5),
                                  spec.get('bottom_n', 5), min_common=spec.get('min_common'))
@@ -68,7 +79,12 @@ def eval_spec(spec, ctx, start, end):
         bench = fe.BENCH_REMAP.get(spec.get('bench', 'ZZ1000'), spec.get('bench', 'ZZ1000'))
         perf, _ = fe.bt_screening(spec['signals'], ctx['ret'], ctx['bench_ret'][bench],
                                   ctx['piv']['is_yizi'], ctx['piv']['open'], ctx['piv']['close'],
-                                  spec.get('hold_days', 5), spec.get('max_stocks', 50))
+                                  spec.get('hold_days', 5), spec.get('max_stocks', 50),
+                                  st_piv=fe.exclusions(ctx), exit_mode=spec.get('exit_mode','close'),
+                                  exit_defer=spec.get('exit_defer',False),
+                                  ydn_piv=ctx['piv']['is_ld'].astype(bool) &
+                                  ((ctx['piv']['open'] - ctx['piv']['close']).abs() < 0.01),
+                                  adj_close_piv=ctx['piv']['adj_close'])
     else:
         raise ValueError(f'未知类型 {t}')
     return perf
@@ -84,9 +100,26 @@ def fragility(values):
 
 
 def run_refine(fid, plan):
+    from lookahead_check import slice_ctx
+    from verification import verified_results
+    data = json.loads((PROJ / 'results/chart_perf.json').read_text(encoding='utf8'))
+    record, = verified_results(data['results'], wanted={fid})
+    if (fe.BT_START, fe.BT_END) != (record['start'], record['end']):
+        fe.BT_START, fe.BT_END = record['start'], record['end']
+        fe._ctx_cache = None
     build = load_refined_builder(fid)
     ctx = fe.get_ctx()
+    train_ctx = slice_ctx(ctx, TRAIN[1])
+    valid_ctx = slice_ctx(ctx, VALID[1])
     t0 = time.time()
+
+    def variant(context, params):
+        spec = build(context, params)
+        if record.get('original_type') == 'cross_section' and record['type'] == 'screening':
+            spec, _ = fe.execution_spec(spec, context)
+        if spec['type'] != record['type']:
+            raise ValueError('精修候选与通过复核的回测类型不一致')
+        return spec
 
     # 参数候选集: 默认 + 每个参数逐候选扰动 (OAT)
     psets = [{'name': '默认', 'params': {}}]
@@ -102,7 +135,7 @@ def run_refine(fid, plan):
     for ps in psets:
         t1 = time.time()
         try:
-            spec = build(ctx, ps['params'])
+            spec = variant(train_ctx, ps['params'])
             ftype = ftype or spec['type']
             key = METRIC_KEY[spec['type']]
             perf_tr = eval_spec(spec, ctx, *TRAIN)
@@ -130,14 +163,14 @@ def run_refine(fid, plan):
 
     # 验证期: 默认 vs 训练最优 (OAT 下最优只改一个参数, 从行记录直接取参数字典)
     try:
-        spec_d = build(ctx, {})
+        spec_d = variant(valid_ctx, {})
         perf_d_v = eval_spec(spec_d, ctx, *VALID)
     except Exception as e:
         print(f'  验证期默认参数评估失败: {type(e).__name__}: {e}', flush=True)
         perf_d_v = {}
     if best['参数集'] != '默认':
         try:
-            spec_b = build(ctx, best['params'])
+            spec_b = variant(valid_ctx, best['params'])
             perf_b_v = eval_spec(spec_b, ctx, *VALID)
         except Exception as e:
             print(f'  验证期最优参数评估失败: {type(e).__name__}: {e}', flush=True)
@@ -165,10 +198,11 @@ def run_refine(fid, plan):
         'elapsed_s': round(time.time() - t0),
     }
     # 采纳建议: 验证期不退化(>=默认*0.9) 且 无高脆弱参数
-    degra = perf_b_v.get(key) is not None and perf_d_v.get(key) is not None and \
-        perf_b_v[key] < perf_d_v[key] * 0.9
+    reference, candidate = perf_d_v.get(key), perf_b_v.get(key)
+    degra = (reference is None or candidate is None or not np.isfinite([reference, candidate]).all()
+             or candidate < reference - abs(reference) * 0.10)
     fragile_params = [k for k, v in frag.items() if v is not None and not np.isnan(v) and v > 0.5]
-    report['recommendation'] = ('建议采纳' if (best['参数集'] != '默认' and not degra and not fragile_params)
+    report['recommendation'] = ('建议采纳' if (default['train_metric'] is not None and best['参数集'] != '默认' and not degra and not fragile_params)
                                 else '建议保留默认参数')
     report['flags'] = {'validation_degraded': bool(degra), 'fragile_params': fragile_params}
     return report
@@ -213,7 +247,7 @@ def main():
     if args.list or (not args.run and not args.all):
         print(f'{len(plans)} 个精修计划:')
         for p in plans:
-            plan = json.load(open(p))
+            plan = json.loads(Path(p).read_text(encoding='utf-8'))
             print(f"  {plan['factor_id']:14s} 参数: "
                   + ', '.join(f"{q['name']}({len(q['candidates'])}候选)" for q in plan['params']))
         if not args.run and not args.all:
@@ -221,16 +255,15 @@ def main():
 
     if args.all:
         # 批量模式: 需 --confirm; 已有报告的跳过(幂等续跑)
-        plan_objs = [json.load(open(p)) for p in plans]
+        plan_objs = [json.loads(Path(p).read_text(encoding='utf-8')) for p in plans]
         todo = [p for p in plan_objs
                 if not (REPORT_DIR / f"{p['factor_id']}.json").exists()]
         if not args.confirm:
             print(f'批量精修计划: 共 {len(plan_objs)} 个, 待执行 {len(todo)} 个 (已有报告的跳过)')
             for p in todo:
                 print(f"  {p['factor_id']}: " + ', '.join(f"{q['name']}" for q in p['params']))
-            print('\n确认执行: /usr/bin/python3 scripts/refine_factor.py --all --confirm')
+            print('\n确认执行: python scripts/refine_factor.py --all --confirm')
             return
-        ctx = fe.get_ctx()  # 一次性加载
         ok, fail = 0, 0
         for i, plan in enumerate(todo):
             fid = plan['factor_id']
@@ -243,13 +276,15 @@ def main():
             except Exception as e:
                 fail += 1
                 print(f'[{i+1}/{len(todo)}] {fid} 失败: {type(e).__name__}: {e}', flush=True)
-        print(f'\n批量精修完成 {ok}, 失败 {fail}, 报告在 refine/reports/')
+        print(f'批量精修完成 {ok}, 失败 {fail}, 报告在 refine/reports/')
+        if fail:
+            raise SystemExit(1)
         return
 
     plan_path = PLANS_DIR / f'{args.run}.json'
     if not plan_path.exists():
         raise SystemExit(f'无精修计划: {plan_path}（先让计划代理生成）')
-    plan = json.load(open(plan_path))
+    plan = json.loads(Path(plan_path).read_text(encoding='utf-8'))
 
     if not args.confirm:
         # 人工确认门: 打印计划, 不执行
@@ -262,7 +297,7 @@ def main():
             print(f'备注: {plan["notes"]}')
         print(f'\n训练期 {TRAIN[0]}~{TRAIN[1]} 调参, 验证期 {VALID[0]}~{VALID[1]} 对照, '
               f'参数邻域内逐一扰动(OAT), 孤立峰与验证退化自动标记。')
-        print(f'\n确认执行: /usr/bin/python3 scripts/refine_factor.py --run {args.run} --confirm')
+        print(f'\n确认执行: python scripts/refine_factor.py --run {args.run} --confirm')
         return
 
     rep = run_refine(args.run, plan)

@@ -9,12 +9,12 @@ pdf2fac 因子回测+绘图引擎
   screening     筛选: 信号组合净值 vs 基准 + 超额 + 回撤
 
 builder 返回约定见 references/factor-builder-api.md。
-数据全部走 data_loader 的本地缓存 (需先 prefetch)。
+日频数据由 data_loader 按需读取并缓存。
 
 用法:
-  /usr/bin/python3 scripts/factor_engine.py --list           # 列出已注册 builder
-  /usr/bin/python3 scripts/factor_engine.py --only DYZ-F01   # 跑单个因子
-  /usr/bin/python3 scripts/factor_engine.py                  # 跑全部
+  python scripts/factor_engine.py --list           # 列出已注册 builder
+  python scripts/factor_engine.py --only DEMO-F01   # 跑单个因子
+  python scripts/factor_engine.py                  # 跑全部
 """
 
 import argparse
@@ -38,7 +38,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-plt.rcParams['font.sans-serif'] = ['Hiragino Sans GB', 'Arial Unicode MS', 'sans-serif']
+plt.rcParams['font.sans-serif'] = ['Hiragino Sans GB', 'Microsoft YaHei', 'SimHei', 'Arial Unicode MS', 'Noto Sans CJK SC', 'sans-serif']
 plt.rcParams['axes.unicode_minus'] = False
 
 CHART_DIR = PROJECT_ROOT / 'results' / 'charts'
@@ -46,6 +46,7 @@ CHART_DIR.mkdir(parents=True, exist_ok=True)
 
 BT_START = '2010-01-01'
 BT_END = pd.Timestamp.now().strftime('%Y-%m-%d')
+NEW_STOCK_DAYS = 120
 LOOKBACK_DAYS = 500   # 数据 warmup 缓冲(自然日), 覆盖 MA250 等长窗口因子
 
 # 基准重映射: 小盘/情绪类默认中证2000, 大盘类用沪深300
@@ -91,7 +92,7 @@ def _try_mktcap(start, end):
     """市值 pivot (无缓存则返回 None, builder 需自行判空)"""
     try:
         from data_loader import load_stock_equity
-        eq = load_stock_equity(start, end, verbose=False)
+        eq = load_stock_equity(start, end)
         if len(eq) == 0:
             return None
         return eq.pivot_table(index='date', columns='stock_id', values='float_share_cap')
@@ -117,13 +118,14 @@ def get_ctx(refresh=False):
                              load_stock_industry, INDEX_CODES, load_st_status)
     bin_cache = PROJECT_ROOT / 'data_cache' / 'ctx_bin.pkl'
     meta_want = {'bt_start': BT_START, 'bt_end': BT_END,
-                 'date': datetime.date.today().isoformat(), 'ver': 3}
+                 'date': datetime.date.today().isoformat(), 'ver': 4}
     if not refresh and bin_cache.exists():
         try:
-            blob = _pkl.load(open(bin_cache, 'rb'))
+            with bin_cache.open('rb') as fh:
+                blob = _pkl.load(fh)
             if blob['meta'] == meta_want:
                 ctx = blob['ctx']
-                ctx['sm'] = None          # 长表不入缓存 (当前无 builder 使用)
+                ctx['sm'] = None          # 长表不入缓存，命中缓存时请使用 piv
                 _attach_ttm(ctx)
                 _ctx_cache = ctx
                 print(f'[ctx] 读二进制缓存 ({bin_cache.name}, '
@@ -157,17 +159,12 @@ def get_ctx(refresh=False):
                 'adj_close', 'is_lu', 'is_ld', 'is_yizi', 'consec']:
         pivots[col] = sm.pivot_table(index='date', columns='stock_id', values=col)
 
-    # ST 特殊处理标记 (stock_status.is_ST 日频时点正确; 缺数据股票视为非 ST)
-    try:
-        st_df = load_st_status(load_start, BT_END)
-        st_piv = st_df.pivot_table(index='date', columns='stock_id', values='is_ST')
-        pivots['is_st'] = st_piv.reindex(index=pivots['close'].index,
-                                         columns=pivots['close'].columns).fillna(0).astype(np.int8)
-        print(f'[ctx] ST pivot: 日均 ST {pivots["is_st"].sum(axis=1).mean():.0f} 只', flush=True)
-    except Exception as e:
-        print(f'[ctx] ST 数据不可用(不排除): {e}', flush=True)
-        pivots['is_st'] = pd.DataFrame(0, index=pivots['close'].index,
-                                       columns=pivots['close'].columns, dtype=np.int8)
+    # Sparse ST rows mean false elsewhere. Missing adapters must not disable filtering.
+    close = pivots['close']
+    st_df = load_st_status(load_start, BT_END)
+    st = st_df.pivot_table(index='date', columns='stock_id', values='is_ST')
+    pivots['is_st'] = st.reindex_like(close).fillna(0).astype(np.int8)
+    pivots['is_new'] = new_stock_mask(close)
 
     # 市场级情绪序列 (timing builder 直接取用) — 全部向量化 groupby.sum
     print('[ctx] market emotion series ...', flush=True)
@@ -201,7 +198,7 @@ def get_ctx(refresh=False):
     mkt['lu_win_rate'] = gg['pct_chg'].apply(lambda x: (x > 0).mean())  # 赚钱效应
     mkt['jinji_rate'] = gg['is_lu'].mean()                 # 晋级率(昨涨停今再涨停)
 
-    # 行业指数对齐个股交易日历 (Wind 偶有缺日, reindex+ffill; ret 用对齐后 close 重算)
+    # 行业指数对齐个股交易日历 (缺失日期用 reindex+ffill 对齐; ret 用对齐后 close 重算)
     trade_dates = pd.DatetimeIndex(sorted(sm['date'].unique()))
     citic_raw = load_citic_l1(load_start, BT_END)
     citic_close = pd.DataFrame({n: d['close'] for n, d in citic_raw.items()})
@@ -233,7 +230,7 @@ def get_ctx(refresh=False):
         # 个股×行业 one-hot 矩阵 (index=stock_id, columns=行业名), 与 piv 列对齐;
         # 行业聚合: factor_pivot.values @ onehot.values -> 行业层矩阵
         'ind_onehot': _build_onehot(pivots['close'].columns, load_stock_industry()),
-        # 流通市值 pivot (亿元换算交由 builder 处理; 单位与 stock_equity 一致)
+        # 流通市值 pivot (亿元换算交由 builder 处理; 单位与 fetch_stock_equity 返回值一致)
         'mktcap': _try_mktcap(load_start, BT_END),
     }
 
@@ -245,7 +242,7 @@ def get_ctx(refresh=False):
     try:
         ctx_to_save = {}
         for k, v in ctx.items():
-            if k in ('sm', 'get_ttm') or k.startswith('_'):
+            if k in ('sm', 'get_ttm', 'minute') or k.startswith('_'):
                 continue
             ctx_to_save[k] = v
         for pk, pv in ctx_to_save['piv'].items():
@@ -255,7 +252,8 @@ def get_ctx(refresh=False):
             ctx_to_save['mktcap'] = ctx_to_save['mktcap'].astype(np.float32, errors='ignore')
         if isinstance(ctx_to_save.get('ret'), pd.DataFrame):
             ctx_to_save['ret'] = ctx_to_save['ret'].astype(np.float32, errors='ignore')
-        _pkl.dump({'meta': meta_want, 'ctx': ctx_to_save}, open(bin_cache, 'wb'))
+        with bin_cache.open('wb') as fh:
+            _pkl.dump({'meta': meta_want, 'ctx': ctx_to_save}, fh)
         print(f'[ctx] 二进制缓存已写 {bin_cache.name}', flush=True)
     except Exception as e:
         print(f'[ctx] 缓存写失败(不影响使用): {e}', flush=True)
@@ -271,18 +269,22 @@ def _attach_ttm(ctx, load_start=None, trade_dates=None):
 
     def _get_ttm(field):
         """惰性获取 TTM 财务字段的时点正确 pivot (ann_date 对齐, 防前视)。
-        字段见 data_loader.TTM_FIELDS (roe_ttm/roic_ttm/grossmargin_ttm/...)。"""
+        字段见 data_source.fetch_stock_ttm (roe_ttm/roic_ttm/grossmargin_ttm/...)。"""
         if '_ttm_raw' not in ctx:
             from data_loader import load_stock_ttm
             print('[ctx] loading stock_ttm (first ttm access) ...', flush=True)
-            ctx['_ttm_raw'] = load_stock_ttm(load_start, BT_END, verbose=False)
+            cutoff = ctx.get('_cutoff', pd.Timestamp(BT_END))
+            raw = load_stock_ttm(load_start, str(cutoff.date()))
+            ctx['_ttm_raw'] = raw.loc[raw.ann_date <= cutoff]
         piv_cache = ctx.setdefault('_ttm_piv', {})
         if field not in piv_cache:
             from data_loader import ttm_pivot_pit
-            piv_cache[field] = ttm_pivot_pit(ctx['_ttm_raw'], field, trade_dates)
+            piv_cache[field] = ttm_pivot_pit(ctx['_ttm_raw'], field, trade_dates).reindex(columns=ctx['ret'].columns)
         return piv_cache[field]
 
     ctx['get_ttm'] = _get_ttm
+    from minute import feature
+    ctx['minute'] = lambda reduce_day: feature(trade_dates, ctx['ret'].columns, reduce_day)
 
 
 # ============================================================
@@ -828,11 +830,10 @@ def load_builders():
             exec(compile(code, str(f), 'exec'), mod)
             for fid, fn in mod.get('BUILDERS', {}).items():
                 if fid in registry:
-                    print(f'[builders] 警告: {fid} 重复注册 '
-                          f'({registry[fid][1]}.py 被 {f.stem}.py 覆盖)', flush=True)
+                    raise ValueError(f'{fid} 在多个文件中重复注册')
                 registry[fid] = (fn, f.stem)
         except Exception as e:
-            print(f'[builders] 加载 {f.name} 失败: {e}', flush=True)
+            raise RuntimeError(f'加载 {f.name} 失败: {e}') from e
     return registry
 
 
@@ -840,17 +841,72 @@ def get_factor_names():
     """从 SQLite 取 factor_id → (名称, 书) 映射 (取不到则用 id)"""
     try:
         import sqlite3
-        conn = sqlite3.connect(PROJECT_ROOT / 'db' / 'factor.db')
-        rows = conn.execute('SELECT factor_id, factor_name, source_book FROM factor_meta').fetchall()
-        conn.close()
+        from init_db import get_db_path
+        from contextlib import closing
+        if not Path(get_db_path()).is_file():
+            return {}
+        with closing(sqlite3.connect(get_db_path())) as conn:
+            rows = conn.execute('SELECT factor_id, factor_name, source_book FROM factor_meta').fetchall()
         return {r[0]: (r[1], r[2]) for r in rows}
     except Exception:
         return {}
 
 
-def run_one(fid, builder, ctx, names, save_db=False):
+def new_stock_mask(close):
+    # Count market sessions since the first available close, including suspended sessions.
+    valid = close.notna().to_numpy()
+    first = valid.argmax(axis=0)
+    age = np.arange(len(close))[:, None] - first
+    return pd.DataFrame((age < NEW_STOCK_DAYS) | ~valid.any(axis=0),
+                        index=close.index, columns=close.columns)
+
+
+def exclusions(ctx):
+    p = ctx['piv']
+    if '_exclusions' not in ctx:
+        ctx['_exclusions'] = p['is_new'].astype(bool) | p['is_st'].astype(bool)
+    return ctx['_exclusions']
+
+
+def adj_open(ctx):
+    p = ctx['piv']
+    if '_adj_open' not in ctx:
+        ctx['_adj_open'] = p['open'] * (p['adj_close'] / p['close'].replace(0, np.nan))
+    return ctx['_adj_open']
+
+
+def execution_spec(spec, ctx):
+    """Retest a small cross-sectional universe as a screen, without future returns."""
+    if spec['type'] != 'cross_section':
+        return spec, None
+    freq = spec.get('freq', 'monthly')
+    ends = pd.DatetimeIndex(_period_ends(ctx['ret'].index, freq))
+    ends = ends[(ends >= pd.Timestamp(BT_START)) & (ends <= pd.Timestamp(BT_END))]
+    f = spec['factor'].reindex(index=ends, columns=ctx['ret'].columns)
+    f = f.mask(exclusions(ctx).reindex(index=ends))
+    counts = f.notna().sum(axis=1)
+    if not counts.any():
+        raise ValueError('调仓日没有可用信号')
+    median = float(counts.median())
+    if median >= 30:
+        return spec, median
+    limit = int(spec.get('max_stocks', 30))
+    held = int(spec.get('hold_days', {'daily': 1, 'weekly': 5, 'monthly': 21}[freq]))
+    if min(limit, held) < 1:
+        raise ValueError('持有天数和容量必须为正')
+    # Preserve within-day signal order, not future IC direction.
+    entries = [(d, stock) for d, row in f.iterrows()
+               for stock in row.dropna().sort_values(ascending=False, kind='stable').index[:limit]]
+    screen = dict(type='screening', freq=freq, bench=spec.get('bench', 'ZZ1000'),
+                  signals=pd.DataFrame(entries, columns=['date', 'stock_id']),
+                  max_stocks=limit, hold_days=held, exit_mode='open',
+                  exit_defer=spec.get('exit_defer', False))
+    return screen, median
+
+
+def _run_verified(fid, spec, ctx, names, save_db=False):
     name, book = names.get(fid, (fid, ''))
-    spec = builder(ctx)
+    spec, median = execution_spec(spec, ctx)
     ftype = spec['type']
 
     if ftype == 'timing':
@@ -873,18 +929,14 @@ def run_one(fid, builder, ctx, names, save_db=False):
         kind = 'timing'
     elif ftype == 'cross_section':
         freq = spec.get('freq', 'monthly')
-        # 底稿留痕: 因子值 pivot 落盘供组合/变换/消融复用 (见 AGENTS.md 留痕原则)
-        try:
-            fv_dir = PROJECT_ROOT / 'results' / 'factor_values'
-            fv_dir.mkdir(parents=True, exist_ok=True)
-            spec['factor'].to_pickle(fv_dir / f'{fid}.pkl')
-        except Exception as e:
-            print(f'  [{fid}] 因子值缓存失败(不影响回测): {e}', flush=True)
+        fv_dir = PROJECT_ROOT / 'results' / 'factor_values'
+        fv_dir.mkdir(parents=True, exist_ok=True)
+        spec['factor'].to_pickle(fv_dir / f'{fid}.pkl')
         perf, ics, g_nav = bt_cross_section(spec['factor'], ctx['ret'],
-                                            ctx['piv']['open'], ctx['piv']['is_yizi'],
+                                            adj_open(ctx), ctx['piv']['is_yizi'],
                                             freq=freq,
                                             min_stocks=spec.get('min_stocks', 30),
-                                            st_piv=ctx['piv'].get('is_st'))
+                                            st_piv=exclusions(ctx))
         out = CHART_DIR / f'{fid}.png'
         chart_cs(fid, name, book, ics, g_nav, perf, out)
         db_row = dict(factor_id=fid, universe=spec.get('universe', '全A'), frequency=freq,
@@ -923,7 +975,7 @@ def run_one(fid, builder, ctx, names, save_db=False):
         perf, series = bt_screening(spec['signals'], ctx['ret'], ctx['bench_ret'][bench],
                                     ctx['piv']['is_yizi'], ctx['piv']['open'], ctx['piv']['close'],
                                     spec.get('hold_days', 5), spec.get('max_stocks', 50),
-                                    st_piv=ctx['piv'].get('is_st'),
+                                    st_piv=exclusions(ctx),
                                     exit_mode=spec.get('exit_mode', 'close'),
                                     exit_defer=exit_defer, ydn_piv=ydn_piv,
                                     adj_close_piv=ctx['piv']['adj_close'])
@@ -944,10 +996,24 @@ def run_one(fid, builder, ctx, names, save_db=False):
     else:
         raise ValueError(f'未知因子类型: {ftype}')
 
+    if not db_row.get('backtest_start') or not db_row.get('backtest_end'):
+        raise ValueError(f'{fid} 无有效回测期间')
+    if median is not None:
+        perf.update(pool_median=median, original_type='cross_section')
+        if ftype == 'screening':
+            perf.update(hold_days=spec['hold_days'], max_stocks=spec['max_stocks'])
     if save_db:
         from save_to_db import save_timing_perf, save_cs_perf, save_rotation_perf, save_screening_perf
         {'timing': save_timing_perf, 'cs': save_cs_perf,
          'rotation': save_rotation_perf, 'screening': save_screening_perf}[kind](db_row)
+        import init_db
+        from contextlib import closing
+        with closing(init_db.connect()) as db, db:
+            if median is not None:
+                stale = 'cs' if ftype == 'screening' else 'screening'
+                db.execute(f'DELETE FROM factor_{stale}_perf WHERE factor_id=?', (fid,))
+            db.execute("UPDATE factor_meta SET status='backtested',factor_type=?,backtest_start=?,backtest_end=? "
+                       "WHERE factor_id=?", (ftype, db_row['backtest_start'], db_row['backtest_end'], fid))
     return {'factor_id': fid, 'type': ftype, 'chart': str(out), **{k: v for k, v in perf.items()}}
 
 
@@ -958,65 +1024,23 @@ def merge_perf(results, failed):
     perf_path.parent.mkdir(exist_ok=True)
     old_results, old_failed = [], []
     if perf_path.exists():
-        try:
-            old = json.load(open(perf_path))
-            old_results, old_failed = old.get('results', []), old.get('failed', [])
-        except Exception:
-            pass
+        old = json.loads(perf_path.read_text(encoding='utf-8'))
+        old_results, old_failed = old.get('results', []), old.get('failed', [])
     new_ok = {r['factor_id'] for r in results}
     new_fail = {f['factor_id'] for f in failed}
     merged_results = [r for r in old_results if r['factor_id'] not in new_ok and r['factor_id'] not in new_fail] + results
     merged_failed = [f for f in old_failed if f['factor_id'] not in new_ok and f['factor_id'] not in new_fail] + failed
-    with open(perf_path, 'w') as f:
+    tmp = perf_path.with_suffix('.tmp')
+    with open(tmp, 'w', encoding='utf8') as f:
         json.dump({'results': merged_results, 'failed': merged_failed}, f, indent=1, ensure_ascii=False, default=str)
+    tmp.replace(perf_path)
 
 
 def main():
-    global BT_START, BT_END
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--only', help='只跑指定 factor_id (逗号分隔)')
-    ap.add_argument('--list', action='store_true', help='列出已注册 builder')
-    ap.add_argument('--save', action='store_true', help='绩效同时写入 SQLite')
-    ap.add_argument('--start', default=BT_START, help=f'回测起始 (默认 {BT_START})')
-    ap.add_argument('--end', default=BT_END, help='回测截止 (默认 今天)')
-    args = ap.parse_args()
-
-    BT_START, BT_END = args.start, args.end
-
-    registry = load_builders()
-    if args.list:
-        print(f'{len(registry)} 个已注册 builder:')
-        for fid in sorted(registry):
-            print(f'  {fid}  <- builders/{registry[fid][1]}.py')
-        return
-
-    only = set(args.only.split(',')) if args.only else None
-    names = get_factor_names()
-    ctx = get_ctx()
-
-    results, failed = [], []
-    todo = [(fid, b) for fid, b in sorted(registry.items()) if only is None or fid in only]
-    print(f'[run] {len(todo)} 个因子待回测出图', flush=True)
-    for i, (fid, (builder, src)) in enumerate(todo):
-        t0 = time.time()
-        try:
-            r = run_one(fid, builder, ctx, names, save_db=args.save)
-            results.append(r)
-            merge_perf([r], [])          # 逐因子落盘, 防崩溃丢进度
-            print(f'[{i+1}/{len(todo)}] {fid} ok ({time.time()-t0:.0f}s) -> {r["chart"]}', flush=True)
-        except NotImplementedError as e:
-            failed.append({'factor_id': fid, 'reason': f'未实现: {e}'})
-            merge_perf([], [failed[-1]])
-            print(f'[{i+1}/{len(todo)}] {fid} 未实现: {e}', flush=True)
-        except Exception as e:
-            failed.append({'factor_id': fid, 'reason': f'{type(e).__name__}: {e}'})
-            merge_perf([], [failed[-1]])
-            print(f'[{i+1}/{len(todo)}] {fid} 失败: {e}', flush=True)
-            traceback.print_exc()
-
-    print(f'\n完成 {len(results)}/{len(todo)}, 失败/未实现 {len(failed)}')
-    print(f'图表目录: {CHART_DIR}')
-    print(f'绩效汇总: results/chart_perf.json')
+    # The historical CLI and the by-book CLI share the same mandatory checks.
+    sys.modules.setdefault('factor_engine', sys.modules[__name__])
+    from run_book import main as run
+    run(engine_cli=True)
 
 
 if __name__ == '__main__':

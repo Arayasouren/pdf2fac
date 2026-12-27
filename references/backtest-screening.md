@@ -112,15 +112,10 @@ def backtest_screening(signals, stock_returns, benchmark_returns,
 
 ## 基准选择
 
-根据筛选条件的股票域自动选择基准：
-- 大盘股条件 → HS300
-- 中盘股条件 → ZZ500  
-- 小盘股条件 → ZZ1000
-- 无市值限制 → 等权全A
-
-指数收益用 `data_loader.load_indices()` 获取（覆盖期取决于使用者的数据源）；
-个股收益用 `data_loader.load_stock_market()`（Factor DB，pct_chg 为百分比口径）。
-市值数据（如需按市值选基准）在 `market.stock_equity`（tot_share_cap 等字段）。
+在 builder 中用 `bench` 指定基准。实际执行前核对 `factor_engine.py` 中的
+`BENCH_REMAP` 和数据覆盖区间。指数、个股与股本数据分别通过
+`load_indices()`、`load_stock_market()` 和 `load_stock_equity()` 加载。
+个股 `pct_chg` 为百分数，指数 `ret` 为小数。
 
 ## 输出
 

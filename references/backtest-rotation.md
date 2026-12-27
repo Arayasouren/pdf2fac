@@ -6,14 +6,9 @@
 
 ## 行业分类
 
-| 分类体系 | 数据来源 | 行业数 | 状态 |
-|----------|----------|--------|------|
-| **中信一级** | 行业指数 (由数据接口提供) | 30 | ✅ 默认 |
-| 中信行业个股标记 | Factor DB `market.stock_status` (zx_* 哑变量) | 30 | ✅ 可用于个股→行业映射 |
-| 申万一级 | iFinD `history` 逐只拉取 | 31 | ⚠️ 备选(慢/有配额) |
-
-默认用中信一级（覆盖期取决于数据源），
-与 Factor DB 的 `barra_factors` 行业哑变量体系一致。
+通过 `fetch_industry_index(start, end, level=1)` 提供一级行业指数，
+用 `fetch_stock_industry()` 提供股票与行业的映射。两者采用相同行业名称和分类体系。
+行业数量、分类版本与可用日期取决于使用者接入的数据。用当前快照近似历史行业时须说明局限。
 
 ## 数据加载
 
@@ -21,11 +16,12 @@
 
 ```python
 import sys
+import pandas as pd
 sys.path.insert(0, 'scripts')
 from data_loader import load_citic_l1
 
-# dict {行业名: DataFrame(index=date, columns=[close, ret])}, 30 个中信一级行业
-# 全历史缓存在 data_cache/citic_l1.pkl
+# dict {行业名: DataFrame(index=date, columns=[close, ret])}
+# 按日期区间缓存在 data_cache/
 ind = load_citic_l1('2010-01-01', '2024-12-31')
 ind_close = pd.DataFrame({n: d['close'] for n, d in ind.items()})
 ind_ret   = pd.DataFrame({n: d['ret']   for n, d in ind.items()})
@@ -119,4 +115,4 @@ def calc_industry_ic(factor_values, industry_rets):
 
 每个轮动因子 × 行业分类 = 一行记录，存入 `factor_rotation_perf` 表
 （`industry_cls` 填 `CITIC_L1`）。字段名与表列对齐，便于 `save_to_db.py`
-直接导入。完整示例见 `scripts/backtest_yangj.py`。
+直接导入。正式回测见 [统一入口](../scripts/run_book.py)。

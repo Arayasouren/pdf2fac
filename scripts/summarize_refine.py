@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """汇总 refine/reports/*.json → 全库精修采纳/否决表。
 
-用法: /usr/bin/python3 scripts/summarize_refine.py [--csv]
+用法: python scripts/summarize_refine.py [--csv]
 输出: refine/精修汇总.md (+ 可选 CSV 到 stdout)
 """
 import json
@@ -16,7 +16,7 @@ def load_all():
     reps = []
     for p in sorted(REPORT_DIR.glob('*.json')):
         try:
-            reps.append(json.load(open(p)))
+            reps.append(json.loads(Path(p).read_text(encoding='utf-8')))
         except Exception as e:
             print(f'跳过损坏报告 {p.name}: {e}', file=sys.stderr)
     return reps

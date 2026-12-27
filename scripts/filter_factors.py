@@ -15,9 +15,10 @@
 人工精选：项目根目录 `curated_factors.txt`（每行一个 factor_id，# 注释）
 存在时与自动阈值筛选取**并集**，报告中标注 [人工精选]。
 
-用法: /usr/bin/python3 scripts/filter_factors.py
+用法: python scripts/filter_factors.py
 """
 
+from contextlib import closing
 import json
 import shutil
 import sqlite3
@@ -26,7 +27,6 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CHART_DIR = PROJECT_ROOT / 'results' / 'charts'
 OUT_DIR = PROJECT_ROOT / 'results' / 'filtered'
-OUT_CHARTS = OUT_DIR / 'charts'
 
 # 筛选阈值
 CRITERIA = {
@@ -97,7 +97,7 @@ def load_pool_tags():
     path = PROJECT_ROOT / 'results' / 'pool_stats.json'
     if not path.exists():
         return {}
-    ps = json.load(open(path))
+    ps = json.loads(Path(path).read_text(encoding='utf-8'))
     tags = {}
     for s in ps['stats']:
         if s.get('landed_type') != 'cross_section':
@@ -118,17 +118,28 @@ def load_pool_tags():
 
 
 def main():
-    data = json.load(open(PROJECT_ROOT / 'results' / 'chart_perf.json'))
-    results = data['results']
+    data = json.loads((PROJECT_ROOT / 'results/chart_perf.json').read_text(encoding='utf8'))
+    export(data['results'], OUT_DIR)
+
+
+def export(records, out_dir):
+    from verification import verified_results
+    from init_db import get_db_path
+    results = verified_results(records)
+    out_charts = out_dir / 'charts'
     pool_tags = load_pool_tags()
+    for r in results:
+        if 'pool_median' in r:
+            pool_tags[r['factor_id']] = f"调仓日中位 {r['pool_median']:g} 只"
+    meta = {}
+    if Path(get_db_path()).is_file():
+        with closing(sqlite3.connect(get_db_path())) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='factor_meta'").fetchone():
+                meta = {r[0]: {'name': r[1], 'book': r[2], 'definition': r[3], 'construction': r[4]}
+                        for r in conn.execute('SELECT factor_id, factor_name, source_book, definition, '
+                                              'construction FROM factor_meta')}
 
-    conn = sqlite3.connect(PROJECT_ROOT / 'db' / 'factor.db')
-    meta = {r[0]: {'name': r[1], 'book': r[2], 'definition': r[3], 'construction': r[4]}
-            for r in conn.execute('SELECT factor_id, factor_name, source_book, definition, '
-                                  'construction FROM factor_meta').fetchall()}
-    conn.close()
-
-    curated = load_curated()
+    curated = load_curated() & {r['factor_id'] for r in results}
     auto_ids = {r['factor_id'] for r in results if pass_criteria(r)}
     # 并集: 自动阈值 OR 人工名单
     picked = [r for r in results
@@ -139,7 +150,7 @@ def main():
     picked.sort(key=lambda r: (list(TYPE_CN).index(r['type']),
                                -abs(r.get(SORT_KEY[r['type']]) or 0)))
 
-    OUT_CHARTS.mkdir(parents=True, exist_ok=True)
+    out_charts.mkdir(parents=True, exist_ok=True)
     counts = {t: 0 for t in TYPE_CN}
     lines = [
         '# 精选因子（回测表现优秀）',
@@ -148,8 +159,7 @@ def main():
         '> 筛选标准：择时 超额≥3%且夏普≥0.3 ｜ 截面 |IC|≥0.03且|ICIR|≥0.5且期数≥30 ｜ '
         '轮动 超额≥3%且胜率≥48% ｜ 筛选 超额≥5%且笔数≥30且覆盖率≥5%。',
         '>',
-        '> ⚠️ **口径警示**：回测不含手续费滑点；打板/筛选类因子的 T+1 全天收益包含封板隔夜溢价，'
-        '实盘可成交性受限，筛选类年化数字建议按 3~5 折解读；截面负 IC 因子为回避/反向有效。',
+        '> 仅纳入复核有效的因子。采用各类内核的成交与费用口径，未计市场冲击。负 IC 表示方向相反。',
         '',
     ]
 
@@ -163,7 +173,7 @@ def main():
         m = meta.get(fid, {'name': fid, 'book': '?', 'definition': '', 'construction': ''})
         name, book = m['name'], m['book']
         png_src = CHART_DIR / f'{fid}.png'
-        type_dir = OUT_CHARTS / t
+        type_dir = out_charts / t
         type_dir.mkdir(parents=True, exist_ok=True)
         if png_src.exists():
             shutil.copy2(png_src, type_dir / f'{fid}.png')
@@ -171,6 +181,9 @@ def main():
         tag = ' 🏷️人工精选' if (fid in curated and fid not in auto_ids) else ''
         lines.append(f'### {fid} {name}{tag}')
         lines.append(f'- 来源：{book} ｜ {metric_line(r, pool_tags)}')
+        if t == 'screening' and r.get('original_type') == 'cross_section':
+            lines.append(f"- 迷你池改判筛选，调仓日中位 {r['pool_median']:g} 只，"
+                         f"持有 {r['hold_days']} 个交易日，单次最多 {r['max_stocks']} 只。")
         if m['definition']:
             lines.append(f'- **定义**：{m["definition"]}')
         if m['construction']:
@@ -189,12 +202,13 @@ def main():
                     f'其中自动阈值 {n_auto_only} 个、人工精选 {n_curated_only} 个、交集 '
                     f'{len(auto_ids & curated)} 个（🏷️ = 仅人工名单）。')
 
-    md_path = OUT_DIR / '精选因子.md'
+    md_path = out_dir / '精选因子.md'
     md_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     print(f'精选完成: {len(picked)}/{len(results)} 个因子入选 ({summary})')
-    print(f'图表 -> {OUT_CHARTS}/ ({len(list(OUT_CHARTS.rglob("*.png")))} 张, 按类型分目录)')
+    print(f'图表 -> {out_charts}/ ({len(list(out_charts.rglob("*.png")))} 张, 按类型分目录)')
     print(f'报告 -> {md_path}')
+    return picked
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@
 
 ```sql
 CREATE TABLE IF NOT EXISTS factor_meta (
-    factor_id       TEXT PRIMARY KEY,                -- 因子ID, 如 E01/S01/P01/B01
+    factor_id       TEXT PRIMARY KEY,                -- 因子ID, 如 DEMO-F01
     factor_name     TEXT NOT NULL,                   -- 因子名称
     factor_type     TEXT NOT NULL
                     CHECK (factor_type IN ('timing','cross_section','rotation','screening')),

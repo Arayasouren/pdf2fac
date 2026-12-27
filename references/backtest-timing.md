@@ -6,14 +6,9 @@
 
 ## 标的指数
 
-| 代码 | 名称 | Wind 代码 | 数据来源 | 日期范围 |
-|------|------|-----------|----------|----------|
-| HS300 | 沪深300 | 000300.SH | 数据接口 | 视数据源 |
-| ZZ500 | 中证500 | 000905.SH | 同上 | 2004~2026.07 |
-| ZZ1000 | 中证1000 | 000852.SH | 同上 | 2004~2026.07 |
-| GZ2000 | 国证2000 | 399303.SZ | 同上 | 2009~2026.07 |
-
-**注意**: 各指数起始年份不同，回测取信号与指数的重叠区间（脚本自动对齐）。
+指数数据由使用者通过 `fetch_indices(start, end)` 提供。常用键包括
+`HS300`（沪深300）、`ZZ500`（中证500）、`ZZ1000`（中证1000）和 `ZZ2000`（中证2000）。
+实际覆盖以接入的数据为准，回测前核对基准映射和信号重叠区间。
 
 ## 数据加载方式
 
@@ -24,8 +19,8 @@ import sys
 sys.path.insert(0, 'scripts')   # 或从 scripts/ 目录直接 import
 from data_loader import load_indices
 
-# dict {HS300: df, ZZ500: df, ZZ1000: df, GZ2000: df}
-# 每个 df: index=date, columns=[close, ret]，全历史缓存在 data_cache/indices.pkl
+# dict {HS300: df, ZZ500: df, ZZ1000: df, ZZ2000: df}
+# 每个 df: index=date, columns=[close, ret]，按日期区间缓存在 data_cache/
 indices = load_indices('2010-01-01', '2024-12-31')
 hs300_ret = indices['HS300']['ret']
 ```
@@ -93,4 +88,4 @@ def backtest_timing(signal_series, index_ret, long_threshold, short_threshold=No
 
 每个择时因子 × 每个指数 = 一行绩效记录，存入 `factor_timing_perf` 表。
 字段名与表列对齐（factor_id/index_code/index_name/long_annual_ret/...），
-便于 `save_to_db.py` 直接导入。完整示例见 `scripts/backtest_yangj.py`。
+便于 `save_to_db.py` 直接导入。正式回测见 [统一入口](../scripts/run_book.py)。
